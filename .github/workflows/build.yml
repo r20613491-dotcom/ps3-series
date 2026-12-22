@@ -1,0 +1,58 @@
+name: Compilar gippad para controle Xbox Series
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install libelf-dev zlib1g-dev libssl-dev libgmp3-dev libncurses5-dev python-is-python3
+
+      - name: Compilador (ps3toolchain)
+        run: |
+          cd "$HOME"
+          TAG=$(gh release list -R ps3dev/ps3toolchain -L 1 --json tagName -q '.[0].tagName')
+          gh release download "$TAG" -R ps3dev/ps3toolchain -p 'ps3dev-linux-X64.tar.gz'
+          tar -xzf ps3dev-linux-X64.tar.gz
+          echo "PS3DEV=$HOME/ps3dev" >> "$GITHUB_ENV"
+          echo "PSL1GHT=$HOME/ps3dev" >> "$GITHUB_ENV"
+          echo "$HOME/ps3dev/bin" >> "$GITHUB_PATH"
+          echo "$HOME/ps3dev/ppu/bin" >> "$GITHUB_PATH"
+          echo "$HOME/ps3dev/spu/bin" >> "$GITHUB_PATH"
+
+      - name: PSL1GHT
+        run: |
+          git clone https://github.com/ps3dev/PSL1GHT "$HOME/psl1ght-src"
+          cd "$HOME/psl1ght-src"
+          git checkout fa567ec
+          make install-ctrl
+          make
+          make install
+
+      - name: Baixar o gippad e trocar para o controle Series
+        run: |
+          git clone https://github.com/YouSsefDjOGeek/ps3-gippad-gamesir-ge7-se gippad
+          cd gippad
+          git checkout 284ee87
+          sed -i 's/GIPPAD_VID 0x3537/GIPPAD_VID 0x045e/; s/GIPPAD_PID 0x1010/GIPPAD_PID 0x0b12/' src/gippad.h
+          sed -i 's/GameSir G7 SE/Xbox Series/g' src/usb.c src/main.c
+          grep -E 'define GIPPAD_(VID|PID)' src/gippad.h
+          grep -q 'GIPPAD_VID 0x045e' src/gippad.h
+          grep -q 'GIPPAD_PID 0x0b12' src/gippad.h
+
+      - name: Compilar
+        run: |
+          cd gippad
+          make
+          ls -l gippad.sprx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gippad-series
+          path: gippad/gippad.sprx
