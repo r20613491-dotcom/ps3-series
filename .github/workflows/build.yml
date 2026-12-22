@@ -9,6 +9,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+
       - name: Dependencias
         run: |
           sudo apt-get update
@@ -40,6 +42,7 @@ jobs:
           git clone https://github.com/YouSsefDjOGeek/ps3-gippad-gamesir-ge7-se gippad
           cd gippad
           git checkout 284ee87
+          git apply "$GITHUB_WORKSPACE/series.patch"
           sed -i 's/GIPPAD_VID 0x3537/GIPPAD_VID 0x045e/; s/GIPPAD_PID 0x1010/GIPPAD_PID 0x0b12/' src/gippad.h
           sed -i 's/GameSir G7 SE/Xbox Series/g' src/usb.c src/main.c
           grep -E 'define GIPPAD_(VID|PID)' src/gippad.h
@@ -54,5 +57,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gippad-series
+          name: gippad-series-v2
           path: gippad/gippad.sprx
