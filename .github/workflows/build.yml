@@ -57,5 +57,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gippad-series-v2
+          name: gippad-series-v3
           path: gippad/gippad.sprx

@@ -1,18 +1,187 @@
+diff --git a/src/gip.c b/src/gip.c
+index 6186092..720701b 100644
+--- a/src/gip.c
++++ b/src/gip.c
+@@ -119,6 +119,11 @@ static void parse_input(const u8 *d)
+ 	state.ry = (s16)le16(d + 16);              /* ABS_RY */
+ }
+ 
++u32 gip_buttons(void)
++{
++	return state.buttons;
++}
++
+ void gip_handle_packet(const u8 *d, u32 len)
+ {
+ 	if (len < 4) {
+@@ -158,7 +163,6 @@ void gip_handle_packet(const u8 *d, u32 len)
+ 			state.buttons |= PAD_BTN_GUIDE;
+ 		else
+ 			state.buttons &= ~PAD_BTN_GUIDE;
+-		log_printf("gip: guide %s (seq %u)", (d[4] & 0x03) ? "pressed" : "released", d[2]);
+ 		vpad_update(&state);
+ 		break;
+ 
+@@ -172,6 +176,9 @@ void gip_handle_packet(const u8 *d, u32 len)
+ 		gip_on_attach();
+ 		break;
+ 
++	case 0x03:   /* periodic status from the pad: nothing to answer, not logged */
++		break;
++
+ 	default:
+ 		if (unknown_logged++ < UNKNOWN_LOG_CAP)
+ 			log_hex("gip: unhandled packet", d, len);
+diff --git a/src/gippad.h b/src/gippad.h
+index 16838e6..59bec51 100644
+--- a/src/gippad.h
++++ b/src/gippad.h
+@@ -133,12 +133,14 @@ void log_hex(const char *tag, const u8 *data, u32 len);
+ 
+ s32  usb_register(void);                     /* claim VID/PID with cellUsbd */
+ void usb_unregister(void);                   /* detach, close, unregister */
++void usb_tick(void);                         /* every 200 ms, from the worker */
+ s32  usb_send(const u8 *data, u32 len);      /* queue a packet on the OUT endpoint */
+ 
+ /* ---- gip.c -------------------------------------------------------------- */
+ 
+ void gip_reset(void);                        /* forget the previous pad's state */
+ void gip_on_attach(void);                    /* send the init sequence */
++u32  gip_buttons(void);                      /* PAD_BTN_* held now */
+ void gip_handle_packet(const u8 *data, u32 len);
+ 
+ /* ---- vpad.c ------------------------------------------------------------- */
+@@ -146,5 +148,7 @@ void gip_handle_packet(const u8 *data, u32 len);
+ s32  vpad_connect(void);                     /* register the virtual pad */
+ void vpad_disconnect(void);                  /* unregister it */
+ void vpad_update(const pad_state *s);        /* insert one report */
++void vpad_check(void);                       /* re-apply settings, recover a lost pad */
++void vpad_reconnect(void);                   /* unregister and register again */
+ 
+ #endif /* GIPPAD_H */
+diff --git a/src/main.c b/src/main.c
+index fefd705..a1e70e4 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -66,8 +66,8 @@ static void run(vsh_plugin_thread *t)
+ 	}
+ 	vshNotify("gippad loaded: plug in the GameSir G7 SE");
+ 
+-	while (pause_ms(t, 1000)) {
+-		/* nothing to do: input arrives through cellUsbd's callbacks */
++	while (pause_ms(t, 200)) {
++		usb_tick();   /* input itself arrives through cellUsbd's callbacks */
+ 	}
+ 
+ out:
+diff --git a/src/usb.c b/src/usb.c
+index f748323..39b2e18 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -41,6 +41,9 @@ typedef struct {
+ 	volatile s32 closing;              /* set first on detach: callbacks bail out */
+ 	volatile s32 pending;              /* async requests whose callbacks have not returned */
+ 	u32 read_errors;                   /* consecutive */
++	volatile s32 read_stopped;         /* the read loop ended; usb_tick restarts it */
++	s32 ready;                         /* SET_CONFIGURATION done */
++	u32 ticks, held, restarts;
+ 	u32 read_err_logged, write_err_logged, submit_err_logged;
+ 
+ 	/* Transfer buffers live here, never on a stack: cellUsbd reads and writes
+@@ -197,6 +200,7 @@ static void submit_read(void)
+ 	r = cellUsbdInterruptTransfer(dev.pipe_in, dev.in_buf, dev.in_len, OPD32(on_read_done), &dev);
+ 	if (r != 0) {
+ 		pending_drop();
++		dev.read_stopped = 1;
+ 		if (dev.submit_err_logged < LOG_ERR_CAP) {
+ 			dev.submit_err_logged++;
+ 			log_printf("usb: IN submit failed (0x%08x); read loop stopped", (u32)r);
+@@ -216,8 +220,12 @@ static void on_read_done(s32 result, s32 count, void *arg)
+ 	}
+ 	if (result == 0) {
+ 		dev.read_errors = 0;
+-		if (count > 0)
++		dev.restarts = 0;
++		if (count > 0) {
++			lock_();   /* usb_tick touches the virtual pad too */
+ 			gip_handle_packet(dev.in_buf, (u32)count);
++			unlock_();
++		}
+ 	} else {
+ 		dev.read_errors++;
+ 		if (dev.read_err_logged < LOG_ERR_CAP) {
+@@ -228,6 +236,7 @@ static void on_read_done(s32 result, s32 count, void *arg)
+ 			/* A device that is gone gets a detach callback; one that keeps
+ 			   failing must not keep us spinning on resubmits. */
+ 			log_printf("usb: %u consecutive read errors; read loop stopped", dev.read_errors);
++			dev.read_stopped = 1;
+ 			pending_drop();
+ 			return;
+ 		}
+@@ -252,6 +261,7 @@ static void on_set_config_done(s32 result, s32 count, void *arg)
+ 	   missed (xpad.c xpad_start_input submits the IN URB before the init). */
+ 	submit_read();
+ 	gip_on_attach();
++	dev.ready = 1;
+ 	pending_drop();
+ }
+ 
+@@ -471,6 +481,41 @@ static s32 on_detach(s32 dev_id)
+ 	return CELL_USBD_DETACH_SUCCEEDED;
+ }
+ 
++/* ---- periodic recovery --------------------------------------------------- */
++
++#define COMBO_TICKS    15    /* View + Menu held for 3 s */
++#define CHECK_TICKS    10    /* every 2 s */
++#define RESTART_LIMIT  5
++
++void usb_tick(void)
++{
++	u32 combo = PAD_BTN_VIEW | PAD_BTN_MENU;
++
++	lock_();
++	if (dev.dev_id < 0 || dev.closing || !dev.ready) {
++		unlock_();
++		return;
++	}
++	if ((gip_buttons() & combo) == combo) {
++		if (++dev.held == COMBO_TICKS)       /* once per hold */
++			vpad_reconnect();
++	} else {
++		dev.held = 0;
++	}
++	if (++dev.ticks % CHECK_TICKS == 0) {
++		vpad_check();
++		if (dev.read_stopped && dev.restarts < RESTART_LIMIT) {
++			dev.restarts++;
++			dev.read_stopped = 0;
++			dev.read_errors = 0;
++			log_printf("usb: restarting the read loop (%u/%d)", dev.restarts, RESTART_LIMIT);
++			submit_read();
++			gip_on_attach();
++		}
++	}
++	unlock_();
++}
++
+ /* ---- registration -------------------------------------------------------- */
+ 
+ s32 usb_register(void)
 diff --git a/src/vpad.c b/src/vpad.c
-index 8c81486..8642d89 100644
+index 8c81486..bb1d0cf 100644
 --- a/src/vpad.c
 +++ b/src/vpad.c
-@@ -47,7 +47,8 @@ static inline s32 sys_pad_dbg_ldd_set_data_insert_mode(s32 handle, u16 addr, u32
+@@ -47,7 +47,7 @@ static inline s32 sys_pad_dbg_ldd_set_data_insert_mode(s32 handle, u16 addr, u32
  
  static s32 vpad_handle = -1;
  static s32 vpad_port = -1;
 -static u32 insert_errors;
 +static u32 insert_errors;    /* falhas seguidas */
-+static u32 insert_ok;        /* envios aceitos */
  static u8 reg_data[PAD_REG_DATA_LEN];
  
  s32 vpad_connect(void)
-@@ -56,8 +57,10 @@ s32 vpad_connect(void)
+@@ -56,8 +56,10 @@ s32 vpad_connect(void)
  	u32 mode = PAD_LDD_INSERT_DATA_INTO_GAME_MODE_ON;
  	s32 r, h = -1;
  
@@ -24,15 +193,7 @@ index 8c81486..8642d89 100644
  
  	memset(reg_data, 0, sizeof(reg_data));
  	r = sys_pad_dbg_ldd_register_controller(reg_data, &h, PAD_DEV_TYPE_LDD, capability << 1);
-@@ -74,6 +77,7 @@ s32 vpad_connect(void)
- 	}
- 	vpad_handle = h;
- 	insert_errors = 0;
-+	insert_ok = 0;
- 
- 	r = sys_pad_dbg_ldd_set_data_insert_mode(vpad_handle, 0x100, &mode, 4);
- 	log_printf("vpad: sys_pad_dbg_ldd_set_data_insert_mode -> 0x%08x", (u32)r);
-@@ -87,6 +91,18 @@ s32 vpad_connect(void)
+@@ -87,6 +89,18 @@ s32 vpad_connect(void)
  	return 0;
  }
  
@@ -51,7 +212,7 @@ index 8c81486..8642d89 100644
  void vpad_disconnect(void)
  {
  	s32 r;
-@@ -95,7 +111,10 @@ void vpad_disconnect(void)
+@@ -95,7 +109,10 @@ void vpad_disconnect(void)
  		return;
  	r = cellPadLddUnregisterController(vpad_handle);
  	log_printf("vpad: unregister handle %d -> 0x%08x", vpad_handle, (u32)r);
@@ -63,7 +224,7 @@ index 8c81486..8642d89 100644
  	vpad_port = -1;
  }
  
-@@ -188,8 +207,28 @@ void vpad_update(const pad_state *s)
+@@ -188,8 +205,49 @@ void vpad_update(const pad_state *s)
  	d.button[PAD_BUTTON_OFFSET_SENSOR_G] = 0x0200;
  
  	r = cellPadLddDataInsert(vpad_handle, &d);
@@ -89,8 +250,29 @@ index 8c81486..8642d89 100644
 +		vpad_refresh();
 +		log_printf("vpad: handle %d, port %d", vpad_handle, vpad_port);
 +	}
-+	if (++insert_ok % 500 == 0) {
-+		vpad_refresh();
-+		log_printf("vpad: %u reports accepted, port %d", insert_ok, vpad_port);
++}
++
++void vpad_reconnect(void)
++{
++	log_printf("vpad: reconnect requested");
++	vpad_disconnect();
++	vpad_connect();
++	insert_errors = 0;
++}
++
++/* Called about every 2 s, with or without input: a game starting or closing
++   may drop the insert mode, the port settings or the pad itself. */
++void vpad_check(void)
++{
++	s32 old = vpad_port;
++
++	if (vpad_handle < 0) {
++		vpad_connect();
++		return;
  	}
++	vpad_refresh();
++	if (vpad_port != old)
++		log_printf("vpad: port %d -> %d", old, vpad_port);
++	if (vpad_port < 0)
++		vpad_reconnect();
  }
