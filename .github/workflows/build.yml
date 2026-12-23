@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -59,3 +62,13 @@ jobs:
         with:
           name: gippad-series-v3
           path: gippad/gippad.sprx
+
+      - name: Link direto para baixar
+        if: github.ref == 'refs/heads/v3'
+        run: |
+          mkdir "$RUNNER_TEMP/dl" && cp gippad/gippad.sprx "$RUNNER_TEMP/dl/"
+          cd "$RUNNER_TEMP/dl"
+          git init -q -b download-v3
+          git add gippad.sprx
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "gippad v3 compilado"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" download-v3
