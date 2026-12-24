@@ -1,18 +1,17 @@
 diff --git a/src/vpad.c b/src/vpad.c
-index 8c81486..8642d89 100644
+index 8c81486..cfad8ae 100644
 --- a/src/vpad.c
 +++ b/src/vpad.c
-@@ -47,7 +47,8 @@ static inline s32 sys_pad_dbg_ldd_set_data_insert_mode(s32 handle, u16 addr, u32
+@@ -47,7 +47,7 @@ static inline s32 sys_pad_dbg_ldd_set_data_insert_mode(s32 handle, u16 addr, u32
  
  static s32 vpad_handle = -1;
  static s32 vpad_port = -1;
 -static u32 insert_errors;
 +static u32 insert_errors;    /* falhas seguidas */
-+static u32 insert_ok;        /* envios aceitos */
  static u8 reg_data[PAD_REG_DATA_LEN];
  
  s32 vpad_connect(void)
-@@ -56,8 +57,10 @@ s32 vpad_connect(void)
+@@ -56,8 +56,10 @@ s32 vpad_connect(void)
  	u32 mode = PAD_LDD_INSERT_DATA_INTO_GAME_MODE_ON;
  	s32 r, h = -1;
  
@@ -24,34 +23,7 @@ index 8c81486..8642d89 100644
  
  	memset(reg_data, 0, sizeof(reg_data));
  	r = sys_pad_dbg_ldd_register_controller(reg_data, &h, PAD_DEV_TYPE_LDD, capability << 1);
-@@ -74,6 +77,7 @@ s32 vpad_connect(void)
- 	}
- 	vpad_handle = h;
- 	insert_errors = 0;
-+	insert_ok = 0;
- 
- 	r = sys_pad_dbg_ldd_set_data_insert_mode(vpad_handle, 0x100, &mode, 4);
- 	log_printf("vpad: sys_pad_dbg_ldd_set_data_insert_mode -> 0x%08x", (u32)r);
-@@ -87,6 +91,18 @@ s32 vpad_connect(void)
- 	return 0;
- }
- 
-+/* A game taking over (or leaving) can drop the insert mode and the port
-+   settings, so apply them again. */
-+static void vpad_refresh(void)
-+{
-+	u32 mode = PAD_LDD_INSERT_DATA_INTO_GAME_MODE_ON;
-+
-+	sys_pad_dbg_ldd_set_data_insert_mode(vpad_handle, 0x100, &mode, 4);
-+	vpad_port = cellPadLddGetPortNo(vpad_handle);
-+	if (vpad_port >= 0)
-+		cellPadSetPortSetting((u32)vpad_port, PAD_SETTINGS_PRESS_ON | PAD_SETTINGS_SENSOR_ON);
-+}
-+
- void vpad_disconnect(void)
- {
- 	s32 r;
-@@ -95,7 +111,10 @@ void vpad_disconnect(void)
+@@ -95,7 +97,10 @@ void vpad_disconnect(void)
  		return;
  	r = cellPadLddUnregisterController(vpad_handle);
  	log_printf("vpad: unregister handle %d -> 0x%08x", vpad_handle, (u32)r);
@@ -63,34 +35,22 @@ index 8c81486..8642d89 100644
  	vpad_port = -1;
  }
  
-@@ -188,8 +207,28 @@ void vpad_update(const pad_state *s)
+@@ -188,8 +193,16 @@ void vpad_update(const pad_state *s)
  	d.button[PAD_BUTTON_OFFSET_SENSOR_G] = 0x0200;
  
  	r = cellPadLddDataInsert(vpad_handle, &d);
 -	if (r != 0 && insert_errors < 5) {
++	/* Test build: on failure only log. No pad library calls while the XMB
++	   or a game is switching over. */
 +	if (r != 0) {
  		insert_errors++;
 -		log_printf("vpad: cellPadLddDataInsert -> 0x%08x", (u32)r);
 +		if (insert_errors == 1 || insert_errors % 500 == 0)
-+			log_printf("vpad: insert failed 0x%08x, %u in a row", (u32)r, insert_errors);
-+		if (insert_errors % 50 == 0) {
-+			vpad_refresh();
-+			/* no port: the handle is dead; register again if it can be freed */
-+			if (vpad_port < 0 && cellPadLddUnregisterController(vpad_handle) == 0) {
-+				vpad_handle = -1;
-+				vpad_connect();
-+			}
-+		}
++			log_printf("vpad: [safe] insert failed 0x%08x, %u in a row", (u32)r, insert_errors);
 +		return;
 +	}
 +	if (insert_errors) {
-+		log_printf("vpad: insert ok again after %u failures", insert_errors);
++		log_printf("vpad: [safe] insert ok again after %u failures", insert_errors);
 +		insert_errors = 0;
-+		vpad_refresh();
-+		log_printf("vpad: handle %d, port %d", vpad_handle, vpad_port);
-+	}
-+	if (++insert_ok % 500 == 0) {
-+		vpad_refresh();
-+		log_printf("vpad: %u reports accepted, port %d", insert_ok, vpad_port);
  	}
  }
