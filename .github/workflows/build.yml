@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -59,3 +61,8 @@ jobs:
         with:
           name: gippad-series-v2
           path: gippad/gippad.sprx
+
+      - name: Link de download direto
+        if: github.ref == 'refs/heads/teste-travamento'
+        run: |
+          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad teste $GITHUB_RUN_NUMBER" --notes "Versao de teste contra o travamento. Ainda nao testada no PS3."
