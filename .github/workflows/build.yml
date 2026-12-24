@@ -51,6 +51,21 @@ jobs:
           grep -q 'GIPPAD_VID 0x045e' src/gippad.h
           grep -q 'GIPPAD_PID 0x0b12' src/gippad.h
 
+      - name: "Diagnostico: sem controle virtual"
+        run: |
+          cd gippad
+          python3 - <<'PY'
+          p = 'src/vpad.c'
+          s = open(p).read()
+          head = 's32 vpad_connect(void)\n{\n'
+          assert s.count(head) == 1
+          s = s.replace(head, head + '\tlog_printf("vpad: DIAGNOSTICO, controle virtual desligado");\n\treturn -1;\n')
+          head = 'void vpad_update(const pad_state *s)\n{\n'
+          assert s.count(head) == 1
+          s = s.replace(head, head + '\tstatic u32 last;\n\n\tif (s->buttons != last) {\n\t\tlast = s->buttons;\n\t\tlog_printf("diag: botoes 0x%04x", last);\n\t}\n')
+          open(p, 'w').write(s)
+          PY
+
       - name: Compilar
         run: |
           cd gippad
@@ -63,6 +78,6 @@ jobs:
           path: gippad/gippad.sprx
 
       - name: Link de download direto
-        if: github.ref == 'refs/heads/teste-travamento'
+        if: github.ref == 'refs/heads/diagnostico-sem-vpad'
         run: |
-          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad teste $GITHUB_RUN_NUMBER" --notes "Versao de teste contra o travamento. Ainda nao testada no PS3."
+          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad diagnostico $GITHUB_RUN_NUMBER" --notes "Diagnostico: le o Series mas NAO cria o controle virtual. O Series nao comanda nada; use o DualShock 3."
