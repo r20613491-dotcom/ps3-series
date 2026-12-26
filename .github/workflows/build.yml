@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -46,6 +48,12 @@ jobs:
           grep -q 'GIPPAD_VID 0x045e' src/gippad.h
           grep -q 'GIPPAD_PID 0x0b12' src/gippad.h
 
+      - name: "Teste: controle virtual como tipo padrao"
+        run: |
+          cd gippad
+          sed -i 's/^\(#define PAD_DEV_TYPE_LDD  *\)5 .*/\10       \/* TESTE: CELL_PAD_DEV_TYPE_STANDARD *\//' src/vpad.c
+          grep -E '^#define PAD_DEV_TYPE_LDD +0 ' src/vpad.c
+
       - name: Compilar
         run: |
           cd gippad
@@ -54,5 +62,10 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gippad-series
+          name: gippad-series-tipo-ds3
           path: gippad/gippad.sprx
+
+      - name: Link de download direto
+        if: github.ref == 'refs/heads/teste-tipo-ds3'
+        run: |
+          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad teste tipo DS3 $GITHUB_RUN_NUMBER" --notes "1a versao, com o controle virtual registrado como tipo padrao (0) em vez de LDD (5). Teste para o GTA V."
