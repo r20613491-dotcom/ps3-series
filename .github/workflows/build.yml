@@ -82,10 +82,6 @@ jobs:
           \treturn 0;
           }
           """)
-          s = troca('static void vpad_refresh(void)\n{', """static void vpad_refresh(void)
-          {
-          }
-          """)
           s = s.replace('static u8 reg_data[PAD_REG_DATA_LEN];\n', '')
           open(p, 'w').write(s)
           PY
