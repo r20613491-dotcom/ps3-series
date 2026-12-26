@@ -33,10 +33,10 @@ index 0000000..559a91f
 +endif
 diff --git a/game/game.c b/game/game.c
 new file mode 100644
-index 0000000..656f55d
+index 0000000..5e90f4e
 --- /dev/null
 +++ b/game/game.c
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,167 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * gippad_game - loaded by hand into a running game (webMAN MOD).  Replaces the
@@ -49,6 +49,7 @@ index 0000000..656f55d
 +#include <sys/moduleexport.h>
 +#include <sys/prx.h>
 +#include <sys/file.h>
++#include <sys/systime.h>
 +#include <sys/event_queue.h>
 +#include "rumble.h"
 +
@@ -184,12 +185,7 @@ index 0000000..656f55d
 +
 +	/* a short pulse tells the player that the whole path works */
 +	send_rumble(0, 200, 1);
-+	{
-+		u32 wait;
-+
-+		for (wait = 0; wait < 40; wait++)
-+			lv2syscall1(141, 10000);   /* sys_timer_usleep */
-+	}
++	sysUsleep(400 * 1000);
 +	send_rumble(0, 0, 0);
 +	return SYS_PRX_RESIDENT;
 +}
@@ -270,7 +266,7 @@ index 6186092..073faa4 100644
 +	send_with_seq(pkt, sizeof(pkt));
 +}
 diff --git a/src/gippad.h b/src/gippad.h
-index 16838e6..6e464ee 100644
+index 16838e6..5703a15 100644
 --- a/src/gippad.h
 +++ b/src/gippad.h
 @@ -140,6 +140,7 @@ s32  usb_send(const u8 *data, u32 len);      /* queue a packet on the OUT endpoi
@@ -281,6 +277,139 @@ index 16838e6..6e464ee 100644
  
  /* ---- vpad.c ------------------------------------------------------------- */
  
+@@ -147,4 +148,10 @@ s32  vpad_connect(void);                     /* register the virtual pad */
+ void vpad_disconnect(void);                  /* unregister it */
+ void vpad_update(const pad_state *s);        /* insert one report */
+ 
++/* ---- inject.c (include <vsh/plugin.h> first) ----------------------------- */
++
++#ifdef GIPPAD_WANT_INJECT
++void inject_run(vsh_plugin_thread *t);       /* loads gippad_game into games */
++#endif
++
+ #endif /* GIPPAD_H */
+diff --git a/src/inject.c b/src/inject.c
+new file mode 100644
+index 0000000..88d3fd1
+--- /dev/null
++++ b/src/inject.c
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * inject.c - loads gippad_game.sprx into a running game by itself, through the
++ * PS3MAPI syscall 8 (opcodes and argument order as used by XPAD Revolution and
++ * checked there against Mamba's ps3mapi_core.h).
++ *
++ * That project saw LOAD_PROC_MODULE hang consoles, so: wait until the game has
++ * run for a while, try once per process, and leave a marker on disk during the
++ * call.  A marker found at the next boot means the call never returned, and
++ * automatic loading stays off until the marker is deleted.
++ */
++#include <string.h>
++#include <ppu-lv2.h>
++#include <sys/file.h>
++#include <sys/systime.h>
++#include <vsh/vsh.h>
++#include <vsh/plugin.h>
++#include "gippad.h"
++
++#define GAME_SPRX   "/dev_hdd0/plugins/gippad_game.sprx"
++#define FLAG_PATH   "/dev_hdd0/plugins/gippad_auto.flag"
++#define MAX_PROC    16
++#define SETTLE_S    45      /* seconds a game must have been running */
++
++static u32 pids[MAX_PROC] __attribute__((aligned(16)));
++static char name[256] __attribute__((aligned(16)));
++
++static s64 mapi_pids(void)
++{
++	lv2syscall3(8, 0x7777, 0x0021, (u64)(uintptr_t)pids);
++	return_to_user_prog(s64);
++}
++
++static s64 mapi_name(u32 pid)
++{
++	lv2syscall4(8, 0x7777, 0x0022, pid, (u64)(uintptr_t)name);
++	return_to_user_prog(s64);
++}
++
++static s64 mapi_load(u32 pid, const char *path)
++{
++	lv2syscall6(8, 0x7777, 0x0044, pid, (u64)(uintptr_t)path, 0, 0);
++	return_to_user_prog(s64);
++}
++
++static s32 exists(const char *path)
++{
++	s32 fd;
++
++	if (sysLv2FsOpen(path, SYS_O_RDONLY, &fd, 0, NULL, 0) != 0)
++		return 0;
++	sysLv2FsClose(fd);
++	return 1;
++}
++
++/* The process whose name holds "EBOOT" (the highest pid if several). */
++static u32 find_game(void)
++{
++	u32 i, found = 0;
++	const char *p;
++
++	memset(pids, 0, sizeof(pids));
++	if (mapi_pids() < 0)
++		return 0;
++	for (i = 0; i < MAX_PROC; i++) {
++		if (pids[i] <= found)
++			continue;
++		memset(name, 0, sizeof(name));
++		if (mapi_name(pids[i]) < 0)
++			continue;
++		name[sizeof(name) - 1] = 0;
++		for (p = name; *p; p++)
++			if (strncmp(p, "EBOOT", 5) == 0) {
++				found = pids[i];
++				break;
++			}
++	}
++	return found;
++}
++
++void inject_run(vsh_plugin_thread *t)
++{
++	u32 pid, seen = 0, done = 0, age = 0;
++	s32 fd;
++	s64 r;
++
++	if (exists(FLAG_PATH)) {
++		log_printf("auto: off, the last load never returned (delete %s)", FLAG_PATH);
++		vshNotify("gippad: vibracao automatica desligada (veja gippad.log)");
++		return;
++	}
++	if (!exists(GAME_SPRX)) {
++		log_printf("auto: %s not found", GAME_SPRX);
++		return;
++	}
++	while (!vshPluginShouldStop(t)) {
++		sysUsleep(500 * 1000);
++		if (++age & 1)          /* look once a second */
++			continue;
++		pid = find_game();
++		if (pid != seen) {
++			seen = pid;
++			age = 0;
++		}
++		if (pid == 0 || pid == done || age < SETTLE_S * 2)
++			continue;
++		done = pid;
++		if (sysLv2FsOpen(FLAG_PATH, SYS_O_WRONLY | SYS_O_CREAT, &fd, 0666, NULL, 0) != 0)
++			continue;       /* no marker, no attempt */
++		sysLv2FsClose(fd);
++		log_printf("auto: loading the game module into pid %u", pid);
++		r = mapi_load(pid, GAME_SPRX);
++		sysLv2FsUnlink(FLAG_PATH);
++		log_printf("auto: load returned 0x%08x", (u32)r);
++	}
++}
 diff --git a/src/main.c b/src/main.c
 index fefd705..a7ae497 100644
 --- a/src/main.c

@@ -68,4 +68,4 @@ jobs:
 
       - name: Link de download direto
         run: |
-          gh release create "teste-$GITHUB_RUN_NUMBER" -R "$GITHUB_REPOSITORY" gippad/gippad.sprx gippad/game/gippad_game.sprx --target "$GITHUB_SHA" --prerelease --title "gippad vibracao nos jogos $GITHUB_RUN_NUMBER" --notes "EXPERIMENTAL. gippad.sprx vai na XMB; gippad_game.sprx e carregado a mao pelo webMAN com o jogo aberto. Nunca coloque o gippad_game no boot_plugins.txt."
+          gh release create "teste-$GITHUB_RUN_NUMBER" -R "$GITHUB_REPOSITORY" gippad/gippad.sprx gippad/game/gippad_game.sprx --target "$GITHUB_SHA" --prerelease --title "gippad vibracao nos jogos $GITHUB_RUN_NUMBER" --notes "EXPERIMENTAL. gippad.sprx vai na XMB; gippad_game.sprx vai em /dev_hdd0/plugins e o gippad o carrega sozinho 45 s depois de o jogo abrir. Nunca coloque o gippad_game no boot_plugins.txt."
