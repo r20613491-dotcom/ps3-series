@@ -68,4 +68,4 @@ jobs:
       - name: Link de download direto
         if: github.ref == 'refs/heads/teste-tipo-ds3'
         run: |
-          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad teste tipo DS3 $GITHUB_RUN_NUMBER" --notes "1a versao, com o controle virtual registrado como tipo padrao (0) em vez de LDD (5). Teste para o GTA V."
+          gh release create "teste-$GITHUB_RUN_NUMBER" -R "$GITHUB_REPOSITORY" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad teste tipo DS3 $GITHUB_RUN_NUMBER" --notes "1a versao, com o controle virtual registrado como tipo padrao (0) em vez de LDD (5). Teste para o GTA V."
