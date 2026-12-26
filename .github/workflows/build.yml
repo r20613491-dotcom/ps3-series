@@ -1,4 +1,4 @@
-name: Compilar gippad para controle Xbox Series
+name: Compilar gippad leve (XMB e jogo)
 on:
   workflow_dispatch:
   push:
@@ -6,11 +6,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-
       - name: Dependencias
         run: |
           sudo apt-get update
@@ -42,12 +42,61 @@ jobs:
           git clone https://github.com/YouSsefDjOGeek/ps3-gippad-gamesir-ge7-se gippad
           cd gippad
           git checkout 284ee87
-          git apply "$GITHUB_WORKSPACE/series.patch"
           sed -i 's/GIPPAD_VID 0x3537/GIPPAD_VID 0x045e/; s/GIPPAD_PID 0x1010/GIPPAD_PID 0x0b12/' src/gippad.h
           sed -i 's/GameSir G7 SE/Xbox Series/g' src/usb.c src/main.c
-          grep -E 'define GIPPAD_(VID|PID)' src/gippad.h
           grep -q 'GIPPAD_VID 0x045e' src/gippad.h
           grep -q 'GIPPAD_PID 0x0b12' src/gippad.h
+
+      - name: Soltar o controle antes da ISO e recriar no jogo
+        run: |
+          cd gippad
+          python3 - <<'PY'
+          def edita(arq, velho, novo):
+              s = open(arq).read()
+              assert s.count(velho) == 1, (arq, velho)
+              open(arq, 'w').write(s.replace(velho, novo))
+
+          v = 'src/vpad.c'
+          edita(v, 'static u8 reg_data[PAD_REG_DATA_LEN];\n',
+          """static u8 reg_data[PAD_REG_DATA_LEN];
+          static int released;    /* solto pelo usuario (View + Menu na XMB) */
+          static int combo_held;
+
+          /* vsh::GetCooperationMode: 0 = XMB, outro valor = jogo */
+          extern int cooperation_mode(void) __asm__("_ZN3vsh18GetCooperationModeEv");
+          """)
+          edita(v, '\tif (vpad_handle >= 0)\n\t\treturn 0;\n',
+                '\treleased = 0;\n\tif (vpad_handle >= 0)\n\t\treturn 0;\n')
+          edita(v, '\ts32 r;\n\n\tif (vpad_handle < 0)\n\t\treturn;\n\n\tmemset(&d',
+          """\ts32 r;
+          \tint in_game = cooperation_mode() != 0;
+          \tint combo = (b & PAD_BTN_VIEW) && (b & PAD_BTN_MENU);
+          \tint pressed = combo && !combo_held;
+
+          \tcombo_held = combo;
+          \tif (released) {
+          \t\tif (!in_game && !pressed)
+          \t\t\treturn;
+          \t\tif (vpad_connect() != 0)
+          \t\t\treturn;
+          \t} else if (!in_game && pressed) {
+          \t\tvpad_disconnect();
+          \t\treleased = (vpad_handle < 0);
+          \t\treturn;
+          \t}
+
+          \tif (vpad_handle < 0)
+          \t\treturn;
+
+          \tmemset(&d""")
+          # se o unregister falhar, guarda o handle para nao criar outro
+          edita(v, '\tvpad_handle = -1;\n\tvpad_port = -1;\n}',
+                '\tif (r == 0)\n\t\tvpad_handle = -1;\n\tvpad_port = -1;\n}')
+          edita('Makefile', 'cellUsbd sys_io\n', 'cellUsbd sys_io vshmain\n')
+          PY
+          mkdir -p stub/vshmain
+          echo '_ZN3vsh18GetCooperationModeEv' > stub/vshmain/vshmain.nids
+          printf '%s\n' '#define LIBRARY_NAME "vshmain"' '#define LIBRARY_SYMBOL __gippad_vshmain_fnids' '#define LIBRARY_HEADER_1 0x2c000001' '#define LIBRARY_HEADER_2 0x0009' > stub/vshmain/config.h
 
       - name: Compilar
         run: |
@@ -57,5 +106,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gippad-series-v2
+          name: gippad-leve
           path: gippad/gippad.sprx
+
+      - name: Link de download direto
+        run: |
+          gh release create "leve-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "gippad leve $GITHUB_RUN_NUMBER" --notes "View + Menu na XMB solta o controle antes de escolher a ISO. Ainda nao testado no PS3."
