@@ -1,5 +1,215 @@
+diff --git a/game/Makefile b/game/Makefile
+new file mode 100644
+index 0000000..559a91f
+--- /dev/null
++++ b/game/Makefile
+@@ -0,0 +1,27 @@
++ifeq ($(strip $(PSL1GHT)),)
++$(error "Please set PSL1GHT in your environment")
++endif
++include $(PSL1GHT)/ppu_rules
++TARGET   := gippad_game
++BUILD    := build
++CFLAGS   = -O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
++LDFLAGS  = $(MACHDEP) -nostdlib -Wl,-Map,$(notdir $@).map
++LIBS     := -llv2 -lgcc
++SPRX_FLAGS := --pad
++ifneq ($(BUILD),$(notdir $(CURDIR)))
++export OUTPUT   := $(CURDIR)/$(TARGET)
++export VPATH    := $(CURDIR)
++export DEPSDIR  := $(CURDIR)/$(BUILD)
++export BUILDDIR := $(CURDIR)/$(BUILD)
++export OFILES   := game.o
++export LD       := $(CC)
++export INCLUDE  := -I$(CURDIR)/../src $(LIBPSL1GHT_INC)
++export LIBPATHS := $(LIBPSL1GHT_LIB)
++.PHONY: $(BUILD)
++$(BUILD):
++	@[ -d $@ ] || mkdir -p $@
++	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
++else
++all: $(OUTPUT).sprx
++$(OUTPUT).prx: $(OFILES)
++endif
+diff --git a/game/game.c b/game/game.c
+new file mode 100644
+index 0000000..656f55d
+--- /dev/null
++++ b/game/game.c
+@@ -0,0 +1,171 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * gippad_game - loaded by hand into a running game (webMAN MOD).  Replaces the
++ * game's import of cellPadSetActDirect and forwards every vibration request to
++ * the gippad XMB plugin, then calls the original.
++ */
++#include <ppu-types.h>
++#include <ppu-asm.h>
++#include <ppu-lv2.h>
++#include <sys/moduleexport.h>
++#include <sys/prx.h>
++#include <sys/file.h>
++#include <sys/event_queue.h>
++#include "rumble.h"
++
++SYS_MODULE_INFO(gippad_game, 0, 0, 1);
++SYS_MODULE_START(game_start);
++SYS_MODULE_STOP(game_stop);
++
++#define LOG_PATH      "/dev_hdd0/plugins/gippad_game.log"
++#define NID_SETACT    0xF65544EEu
++#define PT_PRX_PARAM  0x60000002u
++#define PRX_MAGIC     0x1b434cecu
++
++#define R8(a)   (*(volatile u8  *)(u64)(a))
++#define R16(a)  (*(volatile u16 *)(u64)(a))
++#define R32(a)  (*(volatile u32 *)(u64)(a))
++#define R64(a)  (*(volatile u64 *)(u64)(a))
++
++static u32 *slot;                   /* the game's import table entry */
++static u32 original;                /* address of Sony's {code32, toc32} */
++static sys_event_port_t port;
++static s32 connected;
++
++static void log_line(const char *s)
++{
++	s32 fd;
++	u64 written, n = 0;
++
++	while (s[n])
++		n++;
++	if (sysLv2FsOpen(LOG_PATH, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_APPEND, &fd, 0666, NULL, 0) != 0)
++		return;
++	sysLv2FsWrite(fd, s, n, &written);
++	sysLv2FsClose(fd);
++}
++
++static s32 send_rumble(u32 pad, u8 large, u8 small)
++{
++	if (!connected)
++		return -1;
++	return sysEventPortSend(port, RUMBLE_MAGIC | (pad & 0xff), large, small);
++}
++
++/* Called by the game in place of cellPadSetActDirect.  param is a 32-bit
++   pointer to {u8 motor[2]; u8 reserved[6]}: motor[0] small, motor[1] large. */
++static s32 hook_set_act(u64 pad, u64 param)
++{
++	u32 p = (u32)param;
++	u64 desc[3];
++	s32 (*call)(u64, u64);
++
++	if (p)
++		send_rumble((u32)pad, R8(p + 1), R8(p) ? 1 : 0);
++
++	desc[0] = R32(original);
++	desc[1] = R32(original + 4);
++	desc[2] = 0;
++	call = (s32 (*)(u64, u64))(void *)desc;
++	return call(pad, param);
++}
++
++static int same_name(u32 a, const char *b)
++{
++	u32 i = 0;
++
++	while (b[i] && R8(a + i) == (u8)b[i])
++		i++;
++	return !b[i] && !R8(a + i);
++}
++
++/* Walk the game's ELF header (at 0x10000) to its import records and return the
++   table entry of sys_io's cellPadSetActDirect. */
++static u32 *find_slot(void)
++{
++	u32 base = 0x10000, ph, i, j, info = 0, stub, end, count, size;
++
++	if (R32(base) != 0x7f454c46u)
++		return NULL;
++	ph = base + (u32)R64(base + 0x20);
++	for (i = 0; i < R16(base + 0x38); i++, ph += R16(base + 0x36))
++		if (R32(ph) == PT_PRX_PARAM)
++			info = (u32)R64(ph + 0x10);
++	if (!info || R32(info + 4) != PRX_MAGIC)
++		return NULL;
++
++	stub = R32(info + 24);          /* libstub_start */
++	end = R32(info + 28);           /* libstub_end */
++	for (; stub < end; stub += size) {
++		size = R8(stub);
++		if (size < 0x2c)
++			break;
++		if (!same_name(R32(stub + 0x10), "sys_io"))
++			continue;
++		count = R16(stub + 6);
++		for (j = 0; j < count; j++)
++			if (R32(R32(stub + 0x14) + j * 4) == NID_SETACT)
++				return (u32 *)(u64)(R32(stub + 0x18) + j * 4);
++	}
++	return NULL;
++}
++
++int game_start(size_t args, void *argp)
++{
++	s32 r;
++
++	(void)args;
++	(void)argp;
++	log_line("gippad_game: start\n");
++
++	r = sysEventPortCreate(&port, SYS_EVENT_PORT_IPC, SYS_EVENT_PORT_NO_NAME);
++	if (r != 0) {
++		log_line("ERRO: nao criou a porta de eventos\n");
++		return SYS_PRX_NO_RESIDENT;
++	}
++	if (sysEventPortConnectIpc(port, RUMBLE_IPC_KEY) != 0) {
++		log_line("ERRO: nao achou o gippad na XMB (ele esta carregado?)\n");
++		sysEventPortDestroy(port);
++		return SYS_PRX_NO_RESIDENT;
++	}
++	connected = 1;
++
++	slot = find_slot();
++	if (!slot) {
++		log_line("ERRO: este jogo nao importa cellPadSetActDirect no executavel principal\n");
++		sysEventPortDisconnect(port);
++		sysEventPortDestroy(port);
++		connected = 0;
++		return SYS_PRX_NO_RESIDENT;
++	}
++	original = *slot;
++	*(volatile u32 *)slot = (u32)__get_opd32(hook_set_act);
++	__asm__ volatile ("sync" ::: "memory");
++	log_line("OK: vibracao do jogo ligada ao gippad\n");
++
++	/* a short pulse tells the player that the whole path works */
++	send_rumble(0, 200, 1);
++	{
++		u32 wait;
++
++		for (wait = 0; wait < 40; wait++)
++			lv2syscall1(141, 10000);   /* sys_timer_usleep */
++	}
++	send_rumble(0, 0, 0);
++	return SYS_PRX_RESIDENT;
++}
++
++int game_stop(size_t args, void *argp)
++{
++	(void)args;
++	(void)argp;
++	if (slot)
++		*(volatile u32 *)slot = original;
++	__asm__ volatile ("sync" ::: "memory");
++	if (connected) {
++		connected = 0;
++		sysEventPortDisconnect(port);
++		sysEventPortDestroy(port);
++	}
++	return SYS_PRX_STOP_OK;
++}
 diff --git a/src/gip.c b/src/gip.c
-index 6186092..1bbed49 100644
+index 6186092..073faa4 100644
 --- a/src/gip.c
 +++ b/src/gip.c
 @@ -49,12 +49,19 @@ static const u8 mode_report_ack[] = {
@@ -42,3 +252,125 @@ index 6186092..1bbed49 100644
  }
  
  /* xpad.c xpadone_process_packet, GIP_CMD_INPUT branch. */
+@@ -178,3 +191,16 @@ void gip_handle_packet(const u8 *d, u32 len)
+ 		break;
+ 	}
+ }
++
++/* Vibration asked for by a game.  "On" is 2.55 s with no repeat, so a lost stop
++   packet or a game that quits mid-rumble cannot leave the motors running. */
++void gip_rumble(u8 strong, u8 weak)
++{
++	u8 pkt[sizeof(rumble_test)];
++
++	memcpy(pkt, rumble_test, sizeof(pkt));
++	pkt[8] = strong;
++	pkt[9] = weak;
++	pkt[10] = (strong || weak) ? 0xff : 0;
++	send_with_seq(pkt, sizeof(pkt));
++}
+diff --git a/src/gippad.h b/src/gippad.h
+index 16838e6..6e464ee 100644
+--- a/src/gippad.h
++++ b/src/gippad.h
+@@ -140,6 +140,7 @@ s32  usb_send(const u8 *data, u32 len);      /* queue a packet on the OUT endpoi
+ void gip_reset(void);                        /* forget the previous pad's state */
+ void gip_on_attach(void);                    /* send the init sequence */
+ void gip_handle_packet(const u8 *data, u32 len);
++void gip_rumble(u8 strong, u8 weak);         /* motors 0..100; 0,0 stops */
+ 
+ /* ---- vpad.c ------------------------------------------------------------- */
+ 
+diff --git a/src/main.c b/src/main.c
+index fefd705..a7ae497 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -15,7 +15,10 @@
+ #include <sys/systime.h>
+ #include <vsh/vsh.h>
+ #include <vsh/plugin.h>
++#include <string.h>
++#include <sys/event_queue.h>
+ #include "gippad.h"
++#include "rumble.h"
+ 
+ SYS_MODULE_INFO(gippad, 0, 0, 1);
+ SYS_MODULE_START(gippad_start);
+@@ -23,6 +26,51 @@ SYS_MODULE_STOP(gippad_stop);
+ 
+ static vsh_plugin_thread worker;
+ 
++static vsh_plugin_thread rumble_worker;
++
++/* Receives what the in-game module sends and forwards it to the pad. */
++static void rumble_run(vsh_plugin_thread *t)
++{
++	sys_event_queue_attr_t attr;
++	sys_event_queue_t q;
++	sys_event_t ev;
++	u8 strong, weak, last_strong = 0, last_weak = 0;
++	u64 sec = 0, nsec = 0, now, sent = 0;
++	s32 r;
++
++	memset(&attr, 0, sizeof(attr));
++	attr.attr_protocol = SYS_EVENT_QUEUE_FIFO;
++	attr.type = SYS_EVENT_QUEUE_PPU;
++	r = sysEventQueueCreate(&q, &attr, RUMBLE_IPC_KEY, 32);
++	log_printf("rumble: event queue create -> 0x%08x", (u32)r);
++	if (r != 0)
++		return;
++
++	while (!vshPluginShouldStop(t)) {
++		if (sysEventQueueReceive(q, &ev, 200000) != 0) {
++			sysUsleep(10000);   /* never spin if receive keeps failing */
++			continue;
++		}
++		if ((ev.data_1 & ~0xffULL) != RUMBLE_MAGIC)
++			continue;
++		strong = (u8)((ev.data_2 & 0xff) * 100 / 255);
++		weak = ev.data_3 ? 60 : 0;
++		sysGetCurrentTime(&sec, &nsec);
++		now = sec * 1000 + nsec / 1000000;
++		/* games repeat the same value every frame: resend once a second;
++		   changes go out at most every 30 ms, a stop goes out at once */
++		if (strong == last_strong && weak == last_weak && now - sent < 1000)
++			continue;
++		if ((strong || weak) && now - sent < 30)
++			continue;
++		gip_rumble(strong, weak);
++		last_strong = strong;
++		last_weak = weak;
++		sent = now;
++	}
++	sysEventQueueDestroy(q, SYS_EVENT_QUEUE_FORCE_DESTROY);
++}
++
+ /* Sleep in short steps so a stop request is seen within 100 ms (template). */
+ static int pause_ms(vsh_plugin_thread *t, u32 ms)
+ {
+@@ -66,10 +114,14 @@ static void run(vsh_plugin_thread *t)
+ 	}
+ 	vshNotify("gippad loaded: plug in the GameSir G7 SE");
+ 
++	vshPluginThreadStart(&rumble_worker, rumble_run, 1000, 0x4000, "gippad_rumble");
++
+ 	while (pause_ms(t, 1000)) {
+ 		/* nothing to do: input arrives through cellUsbd's callbacks */
+ 	}
+ 
++	vshPluginThreadStop(&rumble_worker);
++
+ out:
+ 	usb_unregister();   /* detaches the pad, closes the pipes, unregisters the LDD */
+ 	log_printf("gippad stop");
+diff --git a/src/rumble.h b/src/rumble.h
+new file mode 100644
+index 0000000..6b462ff
+--- /dev/null
++++ b/src/rumble.h
+@@ -0,0 +1,5 @@
++/* Channel between the in-game module and the XMB plugin: an lv2 event queue
++   found by key.  Event: data_1 = RUMBLE_MAGIC | port, data_2 = large motor
++   (0..255), data_3 = small motor (0 or 1). */
++#define RUMBLE_IPC_KEY 0x8000474950524D42ULL
++#define RUMBLE_MAGIC   0x47495000ULL
