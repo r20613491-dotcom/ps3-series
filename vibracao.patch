@@ -1,6 +1,6 @@
 diff --git a/game/Makefile b/game/Makefile
 new file mode 100644
-index 0000000..559a91f
+index 0000000..eb7d7e6
 --- /dev/null
 +++ b/game/Makefile
 @@ -0,0 +1,27 @@
@@ -10,7 +10,7 @@ index 0000000..559a91f
 +include $(PSL1GHT)/ppu_rules
 +TARGET   := gippad_game
 +BUILD    := build
-+CFLAGS   = -O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
++CFLAGS   = -O2 -Wall -Wextra -mcpu=cell -fno-tree-loop-distribute-patterns $(MACHDEP) $(INCLUDE)
 +LDFLAGS  = $(MACHDEP) -nostdlib -Wl,-Map,$(notdir $@).map
 +LIBS     := -llv2 -lgcc
 +SPRX_FLAGS := --pad
@@ -267,7 +267,7 @@ index 6186092..073faa4 100644
 +	send_with_seq(pkt, sizeof(pkt));
 +}
 diff --git a/src/gippad.h b/src/gippad.h
-index 16838e6..5703a15 100644
+index 16838e6..9e14f3f 100644
 --- a/src/gippad.h
 +++ b/src/gippad.h
 @@ -140,6 +140,7 @@ s32  usb_send(const u8 *data, u32 len);      /* queue a packet on the OUT endpoi
@@ -278,10 +278,16 @@ index 16838e6..5703a15 100644
  
  /* ---- vpad.c ------------------------------------------------------------- */
  
-@@ -147,4 +148,10 @@ s32  vpad_connect(void);                     /* register the virtual pad */
+@@ -147,4 +148,16 @@ s32  vpad_connect(void);                     /* register the virtual pad */
  void vpad_disconnect(void);                  /* unregister it */
  void vpad_update(const pad_state *s);        /* insert one report */
  
++/* ---- inject.c (include <vsh/plugin.h> first) ----------------------------- */
++
++#ifdef GIPPAD_WANT_INJECT
++void inject_run(vsh_plugin_thread *t);       /* loads gippad_game into games */
++#endif
++
 +/* ---- inject.c (include <vsh/plugin.h> first) ----------------------------- */
 +
 +#ifdef GIPPAD_WANT_INJECT
@@ -413,25 +419,27 @@ index 0000000..59b47da
 +	}
 +}
 diff --git a/src/main.c b/src/main.c
-index fefd705..a7ae497 100644
+index fefd705..b895c6f 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -15,7 +15,10 @@
+@@ -15,7 +15,11 @@
  #include <sys/systime.h>
  #include <vsh/vsh.h>
  #include <vsh/plugin.h>
 +#include <string.h>
 +#include <sys/event_queue.h>
++#define GIPPAD_WANT_INJECT
  #include "gippad.h"
 +#include "rumble.h"
  
  SYS_MODULE_INFO(gippad, 0, 0, 1);
  SYS_MODULE_START(gippad_start);
-@@ -23,6 +26,51 @@ SYS_MODULE_STOP(gippad_stop);
+@@ -23,6 +27,52 @@ SYS_MODULE_STOP(gippad_stop);
  
  static vsh_plugin_thread worker;
  
 +static vsh_plugin_thread rumble_worker;
++static vsh_plugin_thread inject_worker;
 +
 +/* Receives what the in-game module sends and forwards it to the pad. */
 +static void rumble_run(vsh_plugin_thread *t)
@@ -479,16 +487,18 @@ index fefd705..a7ae497 100644
  /* Sleep in short steps so a stop request is seen within 100 ms (template). */
  static int pause_ms(vsh_plugin_thread *t, u32 ms)
  {
-@@ -66,10 +114,14 @@ static void run(vsh_plugin_thread *t)
+@@ -66,10 +116,16 @@ static void run(vsh_plugin_thread *t)
  	}
  	vshNotify("gippad loaded: plug in the GameSir G7 SE");
  
 +	vshPluginThreadStart(&rumble_worker, rumble_run, 1000, 0x4000, "gippad_rumble");
++	vshPluginThreadStart(&inject_worker, inject_run, 1500, 0x4000, "gippad_auto");
 +
  	while (pause_ms(t, 1000)) {
  		/* nothing to do: input arrives through cellUsbd's callbacks */
  	}
  
++	vshPluginThreadStop(&inject_worker);
 +	vshPluginThreadStop(&rumble_worker);
 +
  out:
