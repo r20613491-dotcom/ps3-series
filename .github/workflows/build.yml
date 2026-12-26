@@ -51,18 +51,42 @@ jobs:
           grep -q 'GIPPAD_VID 0x045e' src/gippad.h
           grep -q 'GIPPAD_PID 0x0b12' src/gippad.h
 
-      - name: "Diagnostico: sem controle virtual"
+      - name: "Teste: controle virtual minimo"
         run: |
           cd gippad
           python3 - <<'PY'
           p = 'src/vpad.c'
           s = open(p).read()
-          head = 's32 vpad_connect(void)\n{\n'
-          assert s.count(head) == 1
-          s = s.replace(head, head + '\tlog_printf("vpad: DIAGNOSTICO, controle virtual desligado");\n\treturn -1;\n')
-          head = 'void vpad_update(const pad_state *s)\n{\n'
-          assert s.count(head) == 1
-          s = s.replace(head, head + '\tstatic u32 last;\n\n\tif (s->buttons != last) {\n\t\tlast = s->buttons;\n\t\tlog_printf("diag: botoes 0x%04x", last);\n\t}\n')
+
+          def troca(ini, novo):
+              a = s.index(ini)
+              b = s.index('\n}\n', a) + 3
+              return s[:a] + novo + s[b:]
+
+          s = troca('s32 vpad_connect(void)\n{', """s32 vpad_connect(void)
+          {
+          \ts32 h;
+
+          \tif (vpad_handle >= 0)
+          \t\treturn 0;
+          \th = cellPadLddRegisterController();
+          \tsysUsleep(500 * 1000);
+          \tlog_printf("vpad: MINIMO, cellPadLddRegisterController -> %d", h);
+          \tif (h < 0)
+          \t\treturn h;
+          \tvpad_handle = h;
+          \tinsert_errors = 0;
+          \tinsert_ok = 0;
+          \tvpad_port = cellPadLddGetPortNo(vpad_handle);
+          \tlog_printf("vpad: handle %d, port %d", vpad_handle, vpad_port);
+          \treturn 0;
+          }
+          """)
+          s = troca('static void vpad_refresh(void)\n{', """static void vpad_refresh(void)
+          {
+          }
+          """)
+          s = s.replace('static u8 reg_data[PAD_REG_DATA_LEN];\n', '')
           open(p, 'w').write(s)
           PY
 
@@ -78,6 +102,6 @@ jobs:
           path: gippad/gippad.sprx
 
       - name: Link de download direto
-        if: github.ref == 'refs/heads/diagnostico-sem-vpad'
+        if: github.ref == 'refs/heads/teste-minimo'
         run: |
-          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad diagnostico $GITHUB_RUN_NUMBER" --notes "Diagnostico: le o Series mas NAO cria o controle virtual. O Series nao comanda nada; use o DualShock 3."
+          gh release create "teste-$GITHUB_RUN_NUMBER" gippad/gippad.sprx --target "$GITHUB_SHA" --prerelease --title "gippad minimo $GITHUB_RUN_NUMBER" --notes "Controle virtual minimo (sem modo de jogo). Ainda nao testado no PS3."
