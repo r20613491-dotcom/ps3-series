@@ -33,10 +33,10 @@ index 0000000..559a91f
 +endif
 diff --git a/game/game.c b/game/game.c
 new file mode 100644
-index 0000000..5e90f4e
+index 0000000..ff0f477
 --- /dev/null
 +++ b/game/game.c
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,168 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * gippad_game - loaded by hand into a running game (webMAN MOD).  Replaces the
@@ -49,6 +49,7 @@ index 0000000..5e90f4e
 +#include <sys/moduleexport.h>
 +#include <sys/prx.h>
 +#include <sys/file.h>
++#include <sys/systime.h>
 +#include <sys/systime.h>
 +#include <sys/event_queue.h>
 +#include "rumble.h"
@@ -290,10 +291,10 @@ index 16838e6..5703a15 100644
  #endif /* GIPPAD_H */
 diff --git a/src/inject.c b/src/inject.c
 new file mode 100644
-index 0000000..88d3fd1
+index 0000000..59b47da
 --- /dev/null
 +++ b/src/inject.c
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,117 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * inject.c - loads gippad_game.sprx into a running game by itself, through the
@@ -311,6 +312,7 @@ index 0000000..88d3fd1
 +#include <sys/systime.h>
 +#include <vsh/vsh.h>
 +#include <vsh/plugin.h>
++#define GIPPAD_WANT_INJECT
 +#include "gippad.h"
 +
 +#define GAME_SPRX   "/dev_hdd0/plugins/gippad_game.sprx"
@@ -366,7 +368,7 @@ index 0000000..88d3fd1
 +			continue;
 +		name[sizeof(name) - 1] = 0;
 +		for (p = name; *p; p++)
-+			if (strncmp(p, "EBOOT", 5) == 0) {
++			if (p[0] == 'E' && p[1] == 'B' && p[2] == 'O' && p[3] == 'O' && p[4] == 'T') {
 +				found = pids[i];
 +				break;
 +			}
@@ -387,18 +389,18 @@ index 0000000..88d3fd1
 +	}
 +	if (!exists(GAME_SPRX)) {
 +		log_printf("auto: %s not found", GAME_SPRX);
++		vshNotify("gippad: falta o gippad_game.sprx em /dev_hdd0/plugins");
 +		return;
 +	}
 +	while (!vshPluginShouldStop(t)) {
-+		sysUsleep(500 * 1000);
-+		if (++age & 1)          /* look once a second */
-+			continue;
++		sysUsleep(1000 * 1000);
 +		pid = find_game();
 +		if (pid != seen) {
 +			seen = pid;
 +			age = 0;
 +		}
-+		if (pid == 0 || pid == done || age < SETTLE_S * 2)
++		age++;
++		if (pid == 0 || pid == done || age < SETTLE_S)
 +			continue;
 +		done = pid;
 +		if (sysLv2FsOpen(FLAG_PATH, SYS_O_WRONLY | SYS_O_CREAT, &fd, 0666, NULL, 0) != 0)
