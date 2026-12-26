@@ -1,0 +1,26 @@
+diff --git a/src/gip.c b/src/gip.c
+index 6186092..dd0f5e6 100644
+--- a/src/gip.c
++++ b/src/gip.c
+@@ -49,6 +49,12 @@ static const u8 mode_report_ack[] = {
+ 	0x00, GIP_CMD_VIRTUAL_KEY, GIP_OPT_INTERNAL, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00
+ };
+ 
++/* xpad.c GIP rumble (0x09): motors LT, RT, strong, weak (0..100), then
++   on time (10 ms units), off time, repeat count. */
++static const u8 rumble_test[] = {
++	0x09, 0x00, GIP_SEQ0, 9, 0x00, 0x0f, 0, 0, 60, 60, 100, 0, 0
++};
++
+ #define INPUT_PKT_MIN 18     /* header + the 14 bytes xpad.c reads (offsets 4..17) */
+ #define UNKNOWN_LOG_CAP 8
+ 
+@@ -88,6 +94,8 @@ void gip_on_attach(void)
+ 	send_with_seq(xboxone_power_on, sizeof(xboxone_power_on));
+ 	send_with_seq(xboxone_led_on, sizeof(xboxone_led_on));
+ 	send_with_seq(xboxone_auth_done, sizeof(xboxone_auth_done));
++	send_with_seq(rumble_test, sizeof(rumble_test));
++	log_printf("gip: rumble test sent");
+ }
+ 
+ /* xpad.c xpadone_process_packet, GIP_CMD_INPUT branch. */
