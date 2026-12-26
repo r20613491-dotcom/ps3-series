@@ -76,7 +76,6 @@ jobs:
           \t\treturn h;
           \tvpad_handle = h;
           \tinsert_errors = 0;
-          \tinsert_ok = 0;
           \tvpad_port = cellPadLddGetPortNo(vpad_handle);
           \tlog_printf("vpad: handle %d, port %d", vpad_handle, vpad_port);
           \treturn 0;
